@@ -11,9 +11,10 @@
  *   SHIFTS_PER_PAT          (default 24 — sama bot/gateway)
  *
  * Endpoint:
- *   GET  /         → spawn worker ok | ua-3-work
- *   GET  /ua-test  → tes GitHub + User-Agent
- *   POST /spawn    → emergency create Codespace (dipanggil QStash deadman)
+ *   GET  /              → spawn worker ok
+ *   GET  /live          → buka alamat mesin yang sedang memegang giliran
+ *   GET  /api/gateway   → { url } alamat itu, untuk pengirim prompt
+ *   POST /spawn         → emergency create Codespace (dipanggil QStash deadman)
  *
  * Redis keys (sama ekosistem):
  *   github_pats (LIST), current_active_pat, pat_shift_quota
@@ -22,7 +23,7 @@
  * LREM current lama hanya setelah PAT LAIN sukses, atau 401.
  */
 
-const VERSION = 'ua-3-work';
+const VERSION = 'ua-3-named';
 
 function ghHeaders(pat) {
   const h = new Headers();
@@ -164,6 +165,15 @@ export default {
         github_body: text.slice(0, 200),
         ok_if_200: res.status === 200,
       });
+    }
+
+    if (request.method === 'GET' && (url.pathname === '/live' || url.pathname === '/api/gateway')) {
+      const aktif = asString(await redisCmd(env, 'GET', 'active_gateway_url'));
+      if (!aktif) {
+        return Response.json({ ok: false, worker: VERSION, error: 'belum ada mesin' }, { status: 503 });
+      }
+      if (url.pathname === '/live') return Response.redirect(aktif, 302);
+      return Response.json({ ok: true, worker: VERSION, url: aktif });
     }
 
     if (request.method !== 'POST' || url.pathname !== '/spawn') {

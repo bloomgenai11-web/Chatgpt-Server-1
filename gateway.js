@@ -101,6 +101,8 @@ function initialProxyMode() {
 let proxyMode = initialProxyMode();
 let proxyIp = null;
 let urlMesinIni = '';
+let shiftTunnelDimulai = false;
+let publikasiTunnelDimulai = false;
 
 function curlViaProxy(proxyUrl, cb) {
     exec(`curl -s --max-time 12 -x "${proxyUrl}" https://api.ipify.org`, (error, stdout) => {
@@ -631,6 +633,83 @@ async function jalankanProtokolEstafet() {
     }, 10000);
 }
 
+function bersihUrl(v) {
+    let s = String(v || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    return s.replace(/\/+$/, '');
+}
+
+async function muatTunnelBernama() {
+    const daftar = [];
+    for (const slot of [1, 2]) {
+        const token = String(await redis.get(`cf_tunnel_${slot}_token`) || '').trim();
+        const url = bersihUrl(await redis.get(`cf_tunnel_${slot}_url`));
+        if (!token || !url) {
+            console.log(`[TUNNEL] slot ${slot} belum lengkap. Isi cf_tunnel_${slot}_token dan cf_tunnel_${slot}_url di Redis.`);
+            continue;
+        }
+        daftar.push({ slot, token, url });
+    }
+    return daftar;
+}
+
+async function klaimTunnel(daftar) {
+    const sekarang = bersihUrl(await redis.get('active_gateway_url'));
+    const urut = daftar.slice().sort((a, b) => Number(a.url === sekarang) - Number(b.url === sekarang));
+    const pemilik = process.env.CODESPACE_NAME || `mesin-${process.pid}`;
+    for (const t of urut) {
+        const kunci = `cf_tunnel_lock_${t.slot}`;
+        const ok = await redis.set(kunci, pemilik, { nx: true, ex: 120 });
+        if (ok) {
+            console.log(`[TUNNEL] klaim slot ${t.slot} url=${t.url}`);
+            return { ...t, kunci, pemilik };
+        }
+    }
+    return null;
+}
+
+function pastikanCloudflared() {
+    const cloudflaredPath = path.join(__dirname, 'cloudflared');
+    if (!fs.existsSync(cloudflaredPath)) {
+        console.log(`[SYSTEM] Mengunduh Cloudflared...`);
+        require('child_process').execSync(`wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O "${cloudflaredPath}" && chmod +x "${cloudflaredPath}"`);
+    }
+    return cloudflaredPath;
+}
+
+function jalankanKonektor(cloudflaredPath, klaim) {
+    const cf = spawn(cloudflaredPath, ['tunnel', 'run', '--token', klaim.token], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let hidup = false;
+    const onData = (buf) => {
+        const text = buf.toString();
+        if (!hidup && /Registered tunnel connection/.test(text)) {
+            hidup = true;
+            console.log(`[SYSTEM] Tunnel bernama tersambung slot=${klaim.slot} url=${klaim.url}`);
+            if (!shiftTunnelDimulai) {
+                shiftTunnelDimulai = true;
+                const SHIFT_DURATION_MS = parseInt(process.env.SHIFT_DURATION_MS || String(30 * 60 * 1000), 10);
+                setTimeout(jalankanProtokolEstafet, SHIFT_DURATION_MS);
+            }
+            if (!publikasiTunnelDimulai) {
+                publikasiTunnelDimulai = true;
+                publikasikanSaatSatuSehat(klaim.url);
+            }
+        }
+        for (const baris of text.split('\n')) {
+            const b = baris.trim();
+            if (b && /ERR |failed/i.test(b)) console.log(`[TUNNEL] ${b.slice(0, 240)}`);
+        }
+    };
+    cf.stdout.on('data', onData);
+    cf.stderr.on('data', onData);
+    cf.on('close', (code) => {
+        if (isRetiring) return;
+        console.log(`[TUNNEL] konektor berhenti code=${code} slot=${klaim.slot}. Coba lagi 5 detik.`);
+        setTimeout(() => jalankanKonektor(cloudflaredPath, klaim), 5000);
+    });
+}
+
 app.listen(PORT, async () => {
     console.log(`ðŸš€ API Gateway Camoufox menyala di Port ${PORT}`);
     pasangPemeriksa();
@@ -648,37 +727,30 @@ app.listen(PORT, async () => {
 
     startDeadman(redis);
 
-    console.log(`[SYSTEM] ðŸš‡ Memulai inisiasi Cloudflare Tunnel seketika...`);
-    const cloudflaredPath = path.join(__dirname, 'cloudflared');
+    console.log(`[SYSTEM] Tunnel bernama. Bukan trycloudflare.`);
     try {
-        if (!fs.existsSync(cloudflaredPath)) {
-            console.log(`[SYSTEM] â¬‡ï¸ Mengunduh Cloudflared...`);
-            require('child_process').execSync(`wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O "${cloudflaredPath}" && chmod +x "${cloudflaredPath}"`);
+        const daftar = await muatTunnelBernama();
+        if (daftar.length === 0) {
+            console.error(`[SYSTEM] Tidak ada tunnel lengkap di Redis. Mesin tidak membuka alamat.`);
+            return;
         }
-
-        const cf = spawn(cloudflaredPath, ['tunnel', '--url', `http://localhost:${PORT}`]);
-        let urlFound = false;
-
-        cf.stderr.on('data', async (data) => {
-            const match = data.toString().match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
-            if (match && !urlFound) {
-                urlFound = true;
-                const activeUrl = match[0];
-
-                console.log(`[SYSTEM] 🔍 Terowongan Tertangkap: ${activeUrl}`);
-                console.log(`[SYSTEM] 🛑 Menahan publikasi sampai ada 1 cookie sehat...`);
-
-                const SHIFT_DURATION_MS = parseInt(process.env.SHIFT_DURATION_MS || String(30 * 60 * 1000), 10);
-                setTimeout(jalankanProtokolEstafet, SHIFT_DURATION_MS);
-
-                await publikasikanSaatSatuSehat(activeUrl);
+        let klaim = null;
+        for (let i = 0; i < 30 && !klaim; i++) {
+            klaim = await klaimTunnel(daftar);
+            if (!klaim) {
+                console.log(`[TUNNEL] dua slot sedang terkunci. Tunggu.`);
+                await new Promise((r) => setTimeout(r, 4000));
             }
-        });
-
-        cf.on('close', () => {
-            if (!urlFound) console.log(`[SYSTEM] âŒ Cloudflare terputus secara tak wajar.`);
-        });
+        }
+        if (!klaim) {
+            console.error(`[SYSTEM] Gagal klaim tunnel.`);
+            return;
+        }
+        setInterval(() => {
+            redis.set(klaim.kunci, klaim.pemilik, { ex: 120 }).catch(() => {});
+        }, 30000);
+        jalankanKonektor(pastikanCloudflared(), klaim);
     } catch (err) {
-        console.error(`[SYSTEM] âŒ Gagal menjalankan Cloudflare:`, err.message);
+        console.error(`[SYSTEM] Gagal menjalankan Cloudflare:`, err.message);
     }
 });
