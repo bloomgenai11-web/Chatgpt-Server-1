@@ -571,16 +571,7 @@ async function jalankanProtokolEstafet() {
             console.log(`[ESTAFET] âœ… Penerus sukses dipesan, sedang booting!`);
             isSuccess = true;
 
-            patShifts[nextPat] = (patShifts[nextPat] || SHIFTS_PER_PAT) - 1;
-            await redis.set('pat_shift_quota', patShifts);
             await redis.set('current_active_pat', nextPat.trim());
-
-            if (patShifts[nextPat] <= 0) {
-                await redis.lrem('github_pats', 1, nextPat);
-                delete patShifts[nextPat];
-                await redis.set('pat_shift_quota', patShifts);
-                console.log(`[ESTAFET] PAT ${nextPat.substring(0, 8)}... kuota habis â†’ LREM`);
-            }
         } catch (err) {
             console.error(`[ESTAFET] âŒ PAT ${nextPat.substring(0, 8)}... gagal dihidupkan: ${err.message}`);
             console.log(`[ESTAFET] âš ï¸ LREM PAT ini dari stok, mesin tetap bekerja, cari pengganti lain...`);
@@ -686,11 +677,6 @@ function jalankanKonektor(cloudflaredPath, klaim) {
         if (!hidup && /Registered tunnel connection/.test(text)) {
             hidup = true;
             console.log(`[SYSTEM] Tunnel bernama tersambung slot=${klaim.slot} url=${klaim.url}`);
-            if (!shiftTunnelDimulai) {
-                shiftTunnelDimulai = true;
-                const SHIFT_DURATION_MS = parseInt(process.env.SHIFT_DURATION_MS || String(30 * 60 * 1000), 10);
-                setTimeout(jalankanProtokolEstafet, SHIFT_DURATION_MS);
-            }
             if (!publikasiTunnelDimulai) {
                 publikasiTunnelDimulai = true;
                 publikasikanSaatSatuSehat(klaim.url);
@@ -710,6 +696,40 @@ function jalankanKonektor(cloudflaredPath, klaim) {
     });
 }
 
+function jadwalkanEstafet() {
+    if (shiftTunnelDimulai) return;
+    shiftTunnelDimulai = true;
+    const SHIFT_DURATION_MS = parseInt(process.env.SHIFT_DURATION_MS || String(30 * 60 * 1000), 10);
+    setTimeout(jalankanProtokolEstafet, SHIFT_DURATION_MS);
+    console.log(`[ESTAFET] giliran berikut ${Math.round(SHIFT_DURATION_MS / 60000)} menit. Tidak menunggu alamat tunnel.`);
+}
+
+async function catatShiftMesinIni(pat) {
+    const name = process.env.CODESPACE_NAME || '';
+    if (!name || !pat) {
+        console.log('[ESTAFET] kuota tidak dicatat: bukan Codespace atau PAT kosong');
+        return;
+    }
+    const kunci = `pat_shift_done:${name}`;
+    const baru = await redis.set(kunci, pat, { nx: true, ex: 60 * 60 * 24 * 3 });
+    if (!baru) {
+        console.log('[ESTAFET] kuota Codespace ini sudah dicatat');
+        return;
+    }
+    let quota = await redis.get('pat_shift_quota') || {};
+    if (typeof quota !== 'object' || quota === null) quota = {};
+    const sisa = (quota[pat] === undefined ? SHIFTS_PER_PAT : Number(quota[pat])) - 1;
+    quota[pat] = sisa;
+    await redis.set('pat_shift_quota', quota);
+    console.log(`[ESTAFET] kuota ${pat.substring(0, 8)}... sisa ${sisa}`);
+    if (sisa <= 0) {
+        await redis.lrem('github_pats', 1, pat);
+        delete quota[pat];
+        await redis.set('pat_shift_quota', quota);
+        console.log(`[ESTAFET] PAT ${pat.substring(0, 8)}... kuota habis → LREM`);
+    }
+}
+
 app.listen(PORT, async () => {
     console.log(`ðŸš€ API Gateway Camoufox menyala di Port ${PORT}`);
     pasangPemeriksa();
@@ -718,13 +738,18 @@ app.listen(PORT, async () => {
     }
 
     const rawMyPat = await redis.get('current_active_pat');
-    const myPat = (typeof rawMyPat === 'string' ? rawMyPat : '').trim();
+    let myPat = (typeof rawMyPat === 'string' ? rawMyPat : '').trim();
 
     if (!myPat) {
         const first = await redis.lindex('github_pats', 0);
-        if (first) await redis.set('current_active_pat', String(first).trim());
+        if (first) {
+            myPat = String(first).trim();
+            await redis.set('current_active_pat', myPat);
+        }
     }
 
+    await catatShiftMesinIni(myPat);
+    jadwalkanEstafet();
     startDeadman(redis);
 
     console.log(`[SYSTEM] Tunnel bernama. Bukan trycloudflare.`);

@@ -244,15 +244,10 @@ export default {
       const result = await createCodespace(pat, repo);
 
       if (result.ok) {
-        const defaultShifts = parseInt(env.SHIFTS_PER_PAT || '24', 10);
-        const left = (quota[pat] === undefined ? defaultShifts : Number(quota[pat])) - 1;
-        quota[pat] = left;
-        await redisCmd(env, 'SET', 'pat_shift_quota', JSON.stringify(quota));
         await redisCmd(env, 'SET', 'current_active_pat', pat);
         if (!skipDropCurrent && current && current !== pat) {
           quota = await dropPat(env, current, quota, removed);
         }
-        if (left <= 0) quota = await dropPat(env, pat, quota, removed);
         return Response.json({
           ok: true,
           worker: VERSION,
