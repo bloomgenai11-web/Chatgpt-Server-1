@@ -986,6 +986,90 @@ function namaHasilJejak(jejak, i) {
  * @param {import('playwright').Page} [options.page] - page pool yang sudah READY (skip goto/sesi/composer boot)
  * @param {boolean} [options.holdPage] - jangan tutup page di finally (default true jika options.page)
  */
+function normalTerimaFile(nilai) {
+    if (nilai == null || nilai === '') return 'semua';
+    if (nilai === true || nilai === 'semua' || nilai === 'all' || nilai === '*') return 'semua';
+    if (nilai === false || nilai === 'tidak' || nilai === 'none' || nilai === 'teks' || nilai === 'text') return 'tidak';
+    if (nilai === 'gambar' || nilai === 'image' || nilai === 'images') return 'gambar';
+    const daftar = Array.isArray(nilai) ? nilai : String(nilai).split(/[,\s]+/);
+    return daftar.map((s) => String(s || '').trim().replace(/^\./, '').toLowerCase()).filter(Boolean);
+}
+
+function ekstensiGambar(ext) {
+    return ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'svg'].includes(ext);
+}
+
+function bolehBerkas(nama, mode) {
+    if (mode === 'tidak') return false;
+    if (mode === 'semua') return true;
+    const ext = path.extname(String(nama || '')).replace(/^\./, '').toLowerCase();
+    if (mode === 'gambar') return ekstensiGambar(ext);
+    const set = new Set(mode);
+    if ((set.has('gambar') || set.has('image')) && ekstensiGambar(ext)) return true;
+    return set.has(ext);
+}
+
+function namaHasilBerkas(asli, i) {
+    const ext = path.extname(String(asli || '')) || '.bin';
+    const stem = path.basename(String(asli || 'hasil'), ext)
+        .replace(/[^A-Za-z0-9._-]+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '')
+        .slice(0, 80) || 'hasil';
+    return `${stem}_${Date.now()}_${i + 1}${ext.toLowerCase()}`;
+}
+
+async function unduhKartuBerkas(page, folderHasil, mode) {
+    if (mode === 'tidak' || mode === 'gambar') return [];
+    const rows = page.locator('[class*="group/resource-row"]');
+    const n = await rows.count().catch(() => 0);
+    const tersimpan = [];
+    for (let i = 0; i < n; i++) {
+        const row = rows.nth(i);
+        let nama = '';
+        try {
+            nama = (await row.locator('span.truncate').first().innerText({ timeout: 2000 })).trim();
+        } catch (e) {}
+        if (!nama || !bolehBerkas(nama, mode)) {
+            if (nama) console.log(`[CHATGPT] lewati berkas ${nama}`);
+            continue;
+        }
+        const tombol = row.locator('button:not([class*="absolute"])').last();
+        try {
+            await row.hover({ timeout: 3000 }).catch(() => {});
+            const unduhan = page.waitForEvent('download', { timeout: 30000 });
+            try {
+                await tombol.click({ timeout: 8000 });
+            } catch (e) {
+                await tombol.click({ timeout: 8000, force: true });
+            }
+            const file = await unduhan;
+            const saran = file.suggestedFilename() || nama;
+            const fileName = namaHasilBerkas(saran, i);
+            const dest = path.join(folderHasil, fileName);
+            await file.saveAs(dest);
+            if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
+                tersimpan.push(fileName);
+                console.log(`[CHATGPT] berkas tersimpan ${fileName} byte=${fs.statSync(dest).size}`);
+            }
+        } catch (e) {
+            console.log(`[CHATGPT] gagal unduh berkas ${nama}: ${e.message}`);
+        }
+    }
+    return tersimpan;
+}
+
+function daftarBerkas(folderHasil, nama) {
+    return (nama || []).map((name) => {
+        const penuh = path.join(folderHasil, name);
+        return {
+            name,
+            bytes: fs.existsSync(penuh) ? fs.statSync(penuh).size : 0,
+            ext: path.extname(name).replace(/^\./, '').toLowerCase(),
+        };
+    });
+}
+
 async function eksekusiChatGPT(tipeTugas, promptTeks, isThinkingMode, fileInputData, folderHasil, context, options = {}) {
     return _als.run({ cookieId: '', poolSlot: '' }, () => _eksekusiChatGPTImpl(
         tipeTugas, promptTeks, isThinkingMode, fileInputData, folderHasil, context, options
@@ -996,6 +1080,7 @@ async function _eksekusiChatGPTImpl(tipeTugas, promptTeks, isThinkingMode, fileI
     let fileTersimpanArray = [];
     let arrayFile = Array.isArray(fileInputData) ? fileInputData : (fileInputData ? [fileInputData] : []);
     const validFiles = arrayFile.filter(f => fs.existsSync(f));
+    const terimaFile = normalTerimaFile(options && options.terimaFile);
 
     // Prefix log: cookie_chatgpt_N dan/atau pool#M
     setChatgptLogCtx({
@@ -1707,7 +1792,7 @@ async function _eksekusiChatGPTImpl(tipeTugas, promptTeks, isThinkingMode, fileI
 
         if (!hasilEktraksi) throw new Error("TIMEOUT: ChatGPT gagal memuat respon.");
 
-        if (hasilEktraksi.images && hasilEktraksi.images.length > 0) {
+        if (hasilEktraksi.images && hasilEktraksi.images.length > 0 && (terimaFile === 'semua' || terimaFile === 'gambar' || (Array.isArray(terimaFile) && terimaFile.some((ext) => ext === 'gambar' || ext === 'image' || ekstensiGambar(ext))))) {
             console.log(`\n[CHATGPT] ÃƒÆ’Ã‚Â¢Ãƒâ€¦Ã¢â‚¬Å“ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ Mengunduh ${hasilEktraksi.images.length} gambar buatan AI...`);
             for (let i = 0; i < hasilEktraksi.images.length; i++) {
                 const imgUrl = hasilEktraksi.images[i];
@@ -1747,11 +1832,16 @@ async function _eksekusiChatGPTImpl(tipeTugas, promptTeks, isThinkingMode, fileI
             }
         } 
 
+        const kartu = await unduhKartuBerkas(page, folderHasil, terimaFile);
+        for (const nama of kartu) {
+            if (!fileTersimpanArray.includes(nama)) fileTersimpanArray.push(nama);
+        }
+
         if (tipeTugas === 'GAMBAR') {
             if (!fileTersimpanArray.length) throw new Error('GAMBAR: hasil gambar tidak tersimpan');
-            return { text: '', files: fileTersimpanArray };
+            return { text: '', files: fileTersimpanArray, berkas: daftarBerkas(folderHasil, fileTersimpanArray) };
         }
-        return { text: hasilEktraksi.text, files: fileTersimpanArray };
+        return { text: hasilEktraksi.text, files: fileTersimpanArray, berkas: daftarBerkas(folderHasil, fileTersimpanArray) };
 
     } catch (err) {
         console.log(`\n[CHATGPT ÃƒÆ’Ã‚Â¢Ãƒâ€šÃ‚ÂÃƒâ€¦Ã¢â‚¬â„¢ CRITICAL ERROR]:`, err.message);

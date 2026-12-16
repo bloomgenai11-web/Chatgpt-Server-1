@@ -176,6 +176,30 @@ Berkas yang bentuk data URL-nya salah diabaikan, tanpa error terpisah. Kalau sem
 
 Untuk gambar yang harus diubah, kirim gambar di `fileArray` dan jelaskan perubahan di `prompt`. `action` tetap `CHAT`, kecuali yang diminta adalah gambar baru dari teks saja.
 
+### Berkas yang keluar dari jawaban
+
+Secara bawaan mesin mengambil setiap berkas yang ChatGPT hasilkan: gambar, PDF, Markdown, dan jenis lain yang muncul sebagai kartu berkas. Atur dengan `terimaFile`.
+
+| `terimaFile` | Yang dikembalikan |
+|---|---|
+| tidak diisi, atau `"semua"` | teks, plus semua berkas hasil |
+| `"tidak"` | teks saja. Berkas hasil tidak diunduh |
+| `"gambar"` | teks, plus gambar saja |
+| `["pdf","md"]` | teks, plus hanya ekstensi itu. Titik di depan tidak wajib |
+| `"pdf,md"` | sama dengan daftar di atas |
+
+```json
+{
+  "action": "CHAT",
+  "prompt": "Buat cerita pendek, lalu beri berkas PDF dan Markdown.",
+  "isThinkingMode": false,
+  "fileArray": [],
+  "terimaFile": ["pdf", "md"]
+}
+```
+
+Kartu berkas diunduh lewat tombol unduh di halaman. Kalau satu berkas gagal diunduh, tugas tetap selesai dan berkas yang gagal tidak masuk daftar. Unduh URL hasil segera. URL itu mati saat mesin berganti.
+
 ## 4. Menerima hasil
 
 Jangan menunggu balasan pertama. Balasan pertama hanya tanda tugas diterima. Setelah itu tanya berulang ke alamat yang sama.
@@ -207,7 +231,15 @@ Selesai, HTTP 200:
   "network": "Codespace",
   "text": "jawaban teks",
   "fileUrls": [
-    "https://gpt2.sayangkucintakubellanyaribhan.my.id/files/chatgpt_IMG_1734300000000.webp"
+    "https://gpt2.sayangkucintakubellanyaribhan.my.id/files/lampu_terakhir_di_ujung_gang_1734300000000_1.pdf"
+  ],
+  "files": [
+    {
+      "name": "lampu_terakhir_di_ujung_gang_1734300000000_1.pdf",
+      "bytes": 3237,
+      "ext": "pdf",
+      "url": "https://gpt2.sayangkucintakubellanyaribhan.my.id/files/lampu_terakhir_di_ujung_gang_1734300000000_1.pdf"
+    }
   ]
 }
 ```
@@ -234,10 +266,11 @@ Artinya tugas sudah lebih dari 30 menit, mesinnya sudah berganti, atau polling d
 
 | Jenis tugas | Baca ini |
 |---|---|
-| Chat | `text`. `fileUrls` biasanya kosong |
-| Chat yang juga menghasilkan gambar | `text` dan `fileUrls` |
-| `GAMBAR` | abaikan `text` yang kosong. Unduh setiap URL di `fileUrls` |
+| Chat | `text`. `files` kosong kalau jawaban tidak membuat berkas |
+| Chat yang membuat PDF, Markdown, atau gambar | `text`, lalu `files`. `fileUrls` berisi URL yang sama |
+| `GAMBAR` | abaikan `text` yang kosong. Unduh `files` |
 | Thinking | tetap baca `text`. Tidak ada field jejak berpikir |
+| `"terimaFile":"tidak"` | baca `text` saja |
 
 Unduh `fileUrls` segera, dari host yang sama. Berkas itu ada di disk mesin yang sedang hidup. Setelah mesin berganti, URL lama mati.
 

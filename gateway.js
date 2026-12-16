@@ -278,7 +278,7 @@ function pasangPemeriksa() {
     });
 }
 
-async function kerjakanDenganBrowserBaru(action, prompt, isThinkingMode, translatedFiles, sesi, jejak, hidup) {
+async function kerjakanDenganBrowserBaru(action, prompt, isThinkingMode, translatedFiles, sesi, jejak, hidup, terimaFile) {
     let browser = null;
     let context = null;
     try {
@@ -294,6 +294,7 @@ async function kerjakanDenganBrowserBaru(action, prompt, isThinkingMode, transla
         const hasil = await chatgptModule.eksekusiChatGPT(action, prompt, isThinkingMode, translatedFiles, folderHasil, context, {
             cookieId: sesi.id,
             jejak: jejak || null,
+            terimaFile: terimaFile == null ? 'semua' : terimaFile,
         });
         return { hasil, label: launched.label };
     } finally {
@@ -368,7 +369,7 @@ app.post('/api/generate', async (req, res) => {
     if (req.body && req.body.pollJobId) return jawabJob(req, res);
     if (isRetiring) return res.status(503).json({ error: "Sistem estafet aktif. Silakan request ulang." });
 
-    const { action = 'CHAT', prompt, isThinkingMode = false, fileArray = [], jejak = null } = req.body;
+    const { action = 'CHAT', prompt, isThinkingMode = false, fileArray = [], jejak = null, terimaFile = 'semua' } = req.body;
     const jejakAman = jejak && typeof jejak === 'object' ? jejak : {};
     const kunci = kunciJejak(jejakAman);
     const ada = kunci ? jobByKey.get(kunci) : null;
@@ -434,7 +435,7 @@ app.post('/api/generate', async (req, res) => {
         console.log(`[GATEWAY] tugas memakai ${sesi.id} — daftar sehat tersisa dicek ulang di [CEK]`);
         console.log(`[JEJAK] COOKIE job=${job.id} sesi=${jejakAman.sesi ?? '-'} jenis=${jejakAman.jenis || '-'} giliran=${jejakAman.giliran || '-'} cookie=${sesi.id}`);
         try {
-            const out = await kerjakanDenganBrowserBaru(action, prompt, isThinkingMode, translatedFiles, sesi, jejakAman, hidup);
+            const out = await kerjakanDenganBrowserBaru(action, prompt, isThinkingMode, translatedFiles, sesi, jejakAman, hidup, terimaFile);
             if (hidup.habis) throw new Error('TIMEOUT_5MENIT: tugas belum selesai dalam 5 menit');
             const hasilNama = (out.hasil.files || []).join(',');
             console.log(`[JEJAK] SELESAI job=${job.id} sesi=${jejakAman.sesi ?? '-'} jenis=${jejakAman.jenis || '-'} giliran=${jejakAman.giliran || '-'} cookie=${sesi.id} hasil=${hasilNama || '-'}`);
@@ -446,6 +447,12 @@ app.post('/api/generate', async (req, res) => {
                 network: out.label,
                 text: out.hasil.text,
                 fileUrls: (out.hasil.files || []).map(f => `${activeUrl}/files/${f}`),
+                files: (out.hasil.berkas || []).map((b) => ({
+                    name: b.name,
+                    bytes: b.bytes,
+                    ext: b.ext,
+                    url: `${activeUrl}/files/${b.name}`,
+                })),
             };
         } finally {
             if (poolBrowser && typeof poolBrowser.releaseWorker === 'function') poolBrowser.releaseWorker();
