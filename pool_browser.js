@@ -50,21 +50,70 @@ function snapshot() {
   };
 }
 
+function kePlaywright(name, value, tambahan = {}) {
+  const dasar = {
+    name: String(name),
+    value: String(value),
+    secure: true,
+    sameSite: 'Lax',
+  };
+  if (dasar.name.startsWith('__Host-')) {
+    return { ...dasar, url: 'https://chatgpt.com/', httpOnly: true, ...tambahan };
+  }
+  const httpOnly = dasar.name.startsWith('__Secure-')
+    || dasar.name === 'cf_clearance'
+    || dasar.name === '__cf_bm'
+    || dasar.name === '__cflb'
+    || dasar.name === '_cfuvid';
+  return { ...dasar, domain: '.chatgpt.com', path: '/', httpOnly, ...tambahan };
+}
+
+function dariEkspor(c) {
+  if (!c || typeof c !== 'object') return null;
+  const name = c.name || c.Name;
+  const value = c.value != null ? c.value : c.Value;
+  if (!name || value == null || value === '') return null;
+  const same = String(c.sameSite || c.same_site || 'Lax').toLowerCase();
+  const sameSite = same === 'strict' ? 'Strict' : (same === 'none' || same === 'no_restriction') ? 'None' : 'Lax';
+  const mentah = Number(c.expires || c.expirationDate || c.expiry);
+  const expires = Number.isFinite(mentah) && mentah > 0
+    ? { expires: Math.floor(mentah > 1e12 ? mentah / 1000 : mentah) }
+    : {};
+  const httpOnly = !!(c.httpOnly || c.http_only);
+  if (String(name).startsWith('__Host-')) {
+    return kePlaywright(name, value, { sameSite, httpOnly: true, ...expires });
+  }
+  if (c.domain || c.Domain) {
+    return {
+      name: String(name),
+      value: String(value),
+      domain: String(c.domain || c.Domain),
+      path: String(c.path || c.Path || '/'),
+      secure: c.secure !== false,
+      httpOnly: httpOnly || String(name).startsWith('__Secure-'),
+      sameSite,
+      ...expires,
+    };
+  }
+  return kePlaywright(name, value, { sameSite, ...(httpOnly ? { httpOnly: true } : {}), ...expires });
+}
+
 function formatCookie(rawData, index) {
   let data = rawData;
   if (typeof data === 'string') {
     try { data = JSON.parse(data); } catch (e) { data = null; }
   }
-  if (!data || typeof data !== 'object') return null;
-  const cookies = Object.entries(data).map(([key, value]) => ({
-    name: key,
-    value: String(value),
-    domain: '.chatgpt.com',
-    path: '/',
-    secure: true,
-    sameSite: 'Lax',
-  }));
+  if (!data) return null;
+  let cookies = [];
+  if (Array.isArray(data)) {
+    cookies = data.map(dariEkspor).filter(Boolean);
+  } else if (typeof data === 'object') {
+    cookies = Object.entries(data)
+      .filter(([key, value]) => key && value != null && String(value) !== '')
+      .map(([key, value]) => kePlaywright(key, value));
+  }
   if (!cookies.length) return null;
+  console.log(`[CEK] #${index} cookie utuh ${cookies.length}, bukan 3 bagian`);
   return { id: `cookie_chatgpt_${index}`, index, cookies };
 }
 
